@@ -38,12 +38,49 @@ las dos deja todos los volúmenes con la misma imagen. La cadena, por tomo:
    cobertura varía mucho por idioma, así que se prueban varios: primero el original de la serie
    (el set más completo), después el idioma de empaquetado y por último cualquier otro.
 2. **ISBN de Wikipedia → OpenLibrary** — la misma plantilla del índice de capítulos publica el
-   ISBN de cada tomo (`ISBN` japonés, `LicensedISBN` de la edición traducida). Cubre tomos que
-   MangaDex no tiene.
+   ISBN de cada tomo (`ISBN`/`OriginalISBN` japonés, `LicensedISBN` de la edición traducida).
+   Cubre tomos que MangaDex no tiene.
 3. **Portada de la serie** — último recurso, y el log dice qué tomos han caído aquí para que los
    huecos sean visibles.
 
 Las imágenes se descargan una cada vez y se normalizan a JPEG con el lado largo ≤ 1600 px.
+
+## Arquitectura
+
+Backend en PHP con arquitectura hexagonal: el dominio no conoce ni HTTP, ni SQLite, ni las APIs
+externas. Todo lo de fuera entra por un **puerto** (una interfaz) y se enchufa en
+`Infrastructure/Container.php`, que es el único sitio donde se decide qué adaptador concreto
+implementa cada puerto.
+
+```
+backend/src/
+├── Domain/              ← núcleo, sin dependencias externas
+│   ├── Model/           VolumeMap, ChapterNumber, Manga, Cover, Job…
+│   ├── Port/            MangaLibrary, VolumeMapProvider, VolumeCoverSource,
+│   │                    VolumeArchive, JobRepository, ImageProcessor, JobLog
+│   └── Service/         CoverResolver, ComicInfoBuilder, ManualRangeParser
+├── Application/         ← casos de uso
+│   BundleVolumes, RefreshCovers, ResolveVolumeMap, RunJob
+└── Infrastructure/      ← adaptadores
+    Suwayomi/  MangaDex/  Wikipedia/  OpenLibrary/
+    Cbz/  Persistence/  Image/  Http/  Logging/
+```
+
+Qué gana con esto: añadir una cuarta fuente de portadas es escribir una clase que implemente
+`VolumeCoverSource` y añadirla a la lista del contenedor — sin tocar el dominio ni los casos de
+uso. Y el dominio se testea sin red, sin disco y sin base de datos.
+
+El frontend es React + Tailwind (Vite), servido como estáticos por nginx, que además hace de
+pasarela FastCGI hacia PHP-FPM.
+
+**Tres contenedores**: `frontend` (nginx + React), `backend` (PHP-FPM) y `worker` (proceso CLI
+que ejecuta los jobs). El worker va aparte porque un empaquetado dura horas y no puede depender
+del ciclo de vida de una petición.
+
+`Wikitext.php` merece una nota: es un parser de wikitext escrito a mano, porque PHP no tiene
+equivalente de `mwparserfromhell`. Cubre lo justo (plantillas anidadas, `|` de enlaces,
+comentarios) y está cubierto por tests contra los artículos reales que rompían las versiones
+ingenuas.
 
 ## Requisitos
 
@@ -55,8 +92,8 @@ Las imágenes se descargan una cada vez y se normalizan a JPEG con el lado largo
 ## Puesta en marcha
 
 ```bash
-git clone https://github.com/joeljoanlopez/tomizer.git
-cd tomizer
+git clone https://github.com/joeljoanlopez/Tomizer.git
+cd Tomizer
 cp .env.example .env      # define al menos MANGA_OUT_DIR
 docker compose up -d --build
 ```
@@ -66,25 +103,25 @@ quieres exponerla). Los `.cbz` se escriben en `$MANGA_OUT_DIR/<serie>/<serie> Vo
 
 ### Uso
 
-1. Elige un manga de los que Suwayomi tiene descargados.
+1. Elige una serie de las que Suwayomi tiene descargadas.
 2. Elige la fuente del mapeo y revisa la tabla de tomos.
-3. **Generar volúmenes** empaqueta; el log va en vivo por WebSocket.
+3. **Generar volúmenes** empaqueta; el log va en vivo por SSE.
 4. **Actualizar portadas** rehace solo la imagen de portada de los volúmenes ya generados, sin
-   redescargar páginas — segundos en vez de horas.
+   redescargar las páginas — segundos en vez de horas.
 
-## Estructura
+## Desarrollo
 
-```
-backend/api/
-  main.py               endpoints FastAPI
-  worker.py             cola de jobs (uno a la vez, SQLite)
-  volume_bundler.py     arma los .cbz y el ComicInfo.xml
-  volume_covers.py      cadena de fuentes de portada por tomo
-  wikipedia_volumes.py  parseo de {{Graphic novel list}} con mwparserfromhell
-  mangadex_search.py    búsqueda, portadas y mapeo de MangaDex
-  suwayomi_client.py    GraphQL + REST de Suwayomi
-  chapter_numbers.py    normalización de números de capítulo y volumen
-frontend/webui/         HTML + Alpine.js servido por nginx, sin paso de build
+```bash
+# Backend: tests del dominio y del parser de wikitext
+cd backend
+composer install
+vendor/bin/phpunit
+
+# Frontend
+cd frontend
+npm install
+npm test
+npm run dev        # proxy a http://localhost:8092 por defecto
 ```
 
 ## Licencia

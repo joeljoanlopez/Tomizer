@@ -1,4 +1,19 @@
 name: tomizer
+
+# Anclas para lo que comparten backend y worker: son la misma imagen y la misma
+# configuración, y solo se diferencian en el proceso que arrancan.
+x-backend-env: &backend-env
+  TZ: ${TZ:-Etc/UTC}
+  TOMIZER_CONFIG_DIR: /config
+  MANGA_OUT_DIR: /manga-out
+  SUWAYOMI_BASE_URL: ${SUWAYOMI_BASE_URL:-http://suwayomi:4567}
+
+x-backend-volumes: &backend-volumes
+  - ${TOMIZER_CONFIG_DIR:-./backend-config}:/config
+  # `:?` en vez de un default: montar una ruta equivocada en silencio sería
+  # peor que no arrancar, porque los volúmenes acabarían en otro sitio.
+  - ${MANGA_OUT_DIR:?define MANGA_OUT_DIR en .env (ver .env.example)}:/manga-out
+
 services:
   frontend:
     build:
@@ -12,7 +27,6 @@ services:
     labels:
       - "nginx.autoconf=true"
       - "nginx.domain=tomizer"
-      - "nginx.websocket=true"
     networks:
       - media-network
     depends_on:
@@ -27,25 +41,40 @@ services:
       context: ./backend
     container_name: tomizer-backend
     # Los cbz deben quedar con el mismo dueño que el resto de la biblioteca,
-    # no con root: por eso el contenedor corre con el uid/gid del host.
+    # no con root.
     user: "${PUID:-1000}:${PGID:-1000}"
-    environment:
-      - TZ=${TZ:-Etc/UTC}
-      - SUWAYOMI_BASE_URL=${SUWAYOMI_BASE_URL:-http://suwayomi:4567}
-    volumes:
-      - ${TOMIZER_CONFIG_DIR:-./backend-config}:/config
-      # `:?` en vez de un default: montar una ruta equivocada en silencio sería
-      # peor que no arrancar, porque los volúmenes acabarían en otro sitio.
-      - ${MANGA_OUT_DIR:?define MANGA_OUT_DIR en .env (ver .env.example)}:/manga-out
+    environment: *backend-env
+    volumes: *backend-volumes
     restart: unless-stopped
     networks:
       - media-network
     deploy:
       resources:
         limits:
-          # Ya no hay Playwright/Chromium (eran del descargador antiguo):
-          # tomizer solo habla con la API de Suwayomi y arma cbz en memoria.
-          # Validar con `docker stats` tras desplegar y ajustar si hiciera falta.
+          memory: 128M
+
+  # Proceso aparte del servidor HTTP: un empaquetado dura horas y no puede
+  # depender del ciclo de vida de una petición PHP-FPM.
+  worker:
+    build:
+      context: ./backend
+    container_name: tomizer-worker
+    command: ["php", "/app/bin/worker.php"]
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment: *backend-env
+    volumes: *backend-volumes
+    restart: unless-stopped
+    networks:
+      - media-network
+    depends_on:
+      - backend
+    # Termina el job en curso antes de morir, en vez de dejar un cbz a medias.
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits:
+          # Es quien descarga páginas y reescala portadas; el resto de procesos
+          # apenas mueven datos.
           memory: 256M
 
 networks:
