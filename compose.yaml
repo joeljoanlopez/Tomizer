@@ -1,0 +1,53 @@
+name: tomizer
+services:
+  frontend:
+    build:
+      context: ./frontend
+    container_name: tomizer-frontend
+    restart: unless-stopped
+    ports:
+      # Solo en localhost a propósito: se expone al exterior con un proxy
+      # inverso delante (ver las labels de nginx.autoconf), no directamente.
+      - "127.0.0.1:${TOMIZER_PORT:-8092}:80"
+    labels:
+      - "nginx.autoconf=true"
+      - "nginx.domain=tomizer"
+      - "nginx.websocket=true"
+    networks:
+      - media-network
+    depends_on:
+      - backend
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+
+  backend:
+    build:
+      context: ./backend
+    container_name: tomizer-backend
+    # Los cbz deben quedar con el mismo dueño que el resto de la biblioteca,
+    # no con root: por eso el contenedor corre con el uid/gid del host.
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      - TZ=${TZ:-Etc/UTC}
+      - SUWAYOMI_BASE_URL=${SUWAYOMI_BASE_URL:-http://suwayomi:4567}
+    volumes:
+      - ${TOMIZER_CONFIG_DIR:-./backend-config}:/config
+      # `:?` en vez de un default: montar una ruta equivocada en silencio sería
+      # peor que no arrancar, porque los volúmenes acabarían en otro sitio.
+      - ${MANGA_OUT_DIR:?define MANGA_OUT_DIR en .env (ver .env.example)}:/manga-out
+    restart: unless-stopped
+    networks:
+      - media-network
+    deploy:
+      resources:
+        limits:
+          # Ya no hay Playwright/Chromium (eran del descargador antiguo):
+          # tomizer solo habla con la API de Suwayomi y arma cbz en memoria.
+          # Validar con `docker stats` tras desplegar y ajustar si hiciera falta.
+          memory: 256M
+
+networks:
+  media-network:
+    external: true

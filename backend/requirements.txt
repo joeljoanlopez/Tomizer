@@ -1,0 +1,8 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+requests==2.32.3
+Pillow==11.1.0
+# Parser de wikitext para leer el índice de tomos de Wikipedia
+# (ver api/wikipedia_volumes.py). Trae wheel manylinux para cp312, así que
+# no hace falta toolchain en la imagen slim.
+mwparserfromhell==0.7.2
