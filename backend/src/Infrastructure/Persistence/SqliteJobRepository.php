@@ -9,6 +9,15 @@ use Tomizer\Domain\Model\JobKind;
 use Tomizer\Domain\Model\JobStatus;
 use Tomizer\Domain\Port\JobRepository;
 
+/**
+ * Cola de jobs en SQLite.
+ *
+ * La tabla se llama `jobs_v2` y no `jobs` a propósito: el backend anterior
+ * (Python) dejó una tabla `jobs` con un esquema incompatible en el mismo
+ * fichero. Usar un nombre propio en vez de migrar la existente significa que
+ * volver a la versión anterior no requiere deshacer nada -- las dos tablas
+ * conviven sin tocarse y el rollback es cambiar de rama y reconstruir.
+ */
 final class SqliteJobRepository implements JobRepository
 {
     public function __construct(private readonly \PDO $pdo)
@@ -31,9 +40,9 @@ final class SqliteJobRepository implements JobRepository
         // cada vez que un job avanza.
         $pdo->exec('PRAGMA journal_mode = WAL');
         $pdo->exec('PRAGMA busy_timeout = 5000');
-        self::setAsideLegacyTable($pdo);
+        
         $pdo->exec(<<<'SQL'
-            CREATE TABLE IF NOT EXISTS jobs (
+            CREATE TABLE IF NOT EXISTS jobs_v2 (
                 id            TEXT PRIMARY KEY,
                 kind          TEXT NOT NULL,
                 status        TEXT NOT NULL,
@@ -46,44 +55,9 @@ final class SqliteJobRepository implements JobRepository
                 finished_at   TEXT
             )
             SQL);
-        $pdo->exec('CREATE INDEX IF NOT EXISTS jobs_status_created ON jobs (status, created_at)');
+        $pdo->exec('CREATE INDEX IF NOT EXISTS jobs_status_created ON jobs_v2 (status, created_at)');
 
         return $pdo;
-    }
-
-    /**
-     * Aparta la tabla `jobs` del backend anterior (Python), cuyo esquema es
-     * incompatible: usaba `provider`/`url`/`argv_json` en vez de `kind`/`title`.
-     *
-     * Se renombra en lugar de borrarse porque el historial de empaquetados no
-     * es crítico pero tampoco es basura: quien quiera consultarlo lo tiene en
-     * `jobs_legacy`, y `CREATE TABLE IF NOT EXISTS` puede crear el nuevo sin
-     * chocar. Sin esto, un despliegue sobre un `/config` existente arranca y
-     * solo falla al insertar el primer job.
-     */
-    private static function setAsideLegacyTable(\PDO $pdo): void
-    {
-        $exists = $pdo
-            ->query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'jobs'")
-            ?->fetchColumn();
-        if ($exists === false || $exists === null) {
-            return;
-        }
-
-        $columns = array_column($pdo->query('PRAGMA table_info(jobs)')?->fetchAll() ?: [], 'name');
-        if (in_array('kind', $columns, true)) {
-            return;
-        }
-
-        $archive = 'jobs_legacy';
-        // Si ya hubo una migración previa, no se pisa el archivo anterior.
-        $suffix = 0;
-        while ($pdo->query("SELECT name FROM sqlite_master WHERE name = '{$archive}'")?->fetchColumn()) {
-            $archive = 'jobs_legacy_' . (++$suffix);
-        }
-
-        $pdo->exec("ALTER TABLE jobs RENAME TO {$archive}");
-        error_log("[tomizer] esquema de jobs anterior detectado; se ha renombrado a {$archive}");
     }
 
     public function create(JobKind $kind, string $title, array $options): Job
@@ -98,7 +72,7 @@ final class SqliteJobRepository implements JobRepository
         );
 
         $this->pdo->prepare(
-            'INSERT INTO jobs (id, kind, status, title, options_json, created_at)
+            'INSERT INTO jobs_v2 (id, kind, status, title, options_json, created_at)
              VALUES (:id, :kind, :status, :title, :options, :created_at)',
         )->execute([
             'id' => $job->id,
@@ -114,7 +88,7 @@ final class SqliteJobRepository implements JobRepository
 
     public function find(string $jobId): ?Job
     {
-        $statement = $this->pdo->prepare('SELECT * FROM jobs WHERE id = :id');
+        $statement = $this->pdo->prepare('SELECT * FROM jobs_v2 WHERE id = :id');
         $statement->execute(['id' => $jobId]);
         $row = $statement->fetch();
 
@@ -123,7 +97,7 @@ final class SqliteJobRepository implements JobRepository
 
     public function recent(int $limit = 100): array
     {
-        $statement = $this->pdo->prepare('SELECT * FROM jobs ORDER BY created_at DESC LIMIT :limit');
+        $statement = $this->pdo->prepare('SELECT * FROM jobs_v2 ORDER BY created_at DESC LIMIT :limit');
         $statement->bindValue('limit', $limit, \PDO::PARAM_INT);
         $statement->execute();
 
@@ -133,7 +107,7 @@ final class SqliteJobRepository implements JobRepository
     public function nextQueued(): ?Job
     {
         $row = $this->pdo
-            ->query("SELECT * FROM jobs WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1")
+            ->query("SELECT * FROM jobs_v2 WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1")
             ?->fetch();
 
         return ($row === false || $row === null) ? null : $this->hydrate($row);
@@ -142,7 +116,7 @@ final class SqliteJobRepository implements JobRepository
     public function markStarted(string $jobId): void
     {
         $this->pdo
-            ->prepare("UPDATE jobs SET status = 'running', started_at = :now WHERE id = :id")
+            ->prepare("UPDATE jobs_v2 SET status = 'running', started_at = :now WHERE id = :id")
             ->execute(['now' => $this->now(), 'id' => $jobId]);
     }
 
@@ -153,7 +127,7 @@ final class SqliteJobRepository implements JobRepository
         array $outputPaths = [],
     ): void {
         $this->pdo->prepare(
-            'UPDATE jobs
+            'UPDATE jobs_v2
                 SET status = :status, finished_at = :now, error_message = :error, outputs_json = :outputs
               WHERE id = :id',
         )->execute([
@@ -168,7 +142,7 @@ final class SqliteJobRepository implements JobRepository
     public function reconcileInterrupted(): int
     {
         $statement = $this->pdo->prepare(
-            "UPDATE jobs
+            "UPDATE jobs_v2
                 SET status = 'failed', finished_at = :now, error_message = :message
               WHERE status = 'running'",
         );
