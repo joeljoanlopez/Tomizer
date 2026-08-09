@@ -1,10 +1,13 @@
-# Estado de ejecución: base de datos de jobs y logs de cada empaquetado.
+# Estado de ejecución: base de datos de jobs, logs de cada empaquetado y caché
+# de artículos de Wikipedia.
 backend-config/
 
 # Configuración local (rutas de esta máquina). Ver .env.example.
 .env
 
-__pycache__/
-*.py[cod]
+# Dependencias y artefactos de build.
+backend/vendor/
+frontend/node_modules/
+frontend/dist/
 
 .claude/
